@@ -1,0 +1,405 @@
+<!doctype html>
+<html lang="mn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<title>Чамд зориулсан баглаа</title>
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden}
+  canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
+  button{position:fixed;right:16px;bottom:calc(16px + env(safe-area-inset-bottom));width:44px;height:44px;
+    border-radius:50%;border:1px solid #ffffff33;background:#ffffff12;color:#fff;font-size:20px}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<button id="again" aria-label="Дахин тоглуулах">↻</button>
+<script>
+const canvas = document.getElementById('c');
+const gl = canvas.getContext('webgl', {antialias:false, alpha:false});
+const TAU = Math.PI*2;
+
+// ---------- Вектор ----------
+const add=(a,b)=>[a[0]+b[0],a[1]+b[1],a[2]+b[2]];
+const sub=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]];
+const mul=(a,s)=>[a[0]*s,a[1]*s,a[2]*s];
+const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+const norm=a=>{const l=Math.hypot(a[0],a[1],a[2])||1;return mul(a,1/l);};
+const mix=(a,b,t)=>a+(b-a)*t;
+const mixc=(a,b,t)=>[mix(a[0],b[0],t),mix(a[1],b[1],t),mix(a[2],b[2],t)];
+const clamp=(x,a,b)=>Math.min(Math.max(x,a),b);
+const smooth=(a,b,x)=>{const t=clamp((x-a)/(b-a),0,1);return t*t*(3-2*t);};
+let seed=7; const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647;
+
+// ---------- Эрвээхэйний зам ----------
+const BUILD=7.0;
+function path(t){
+  if(t<BUILD){
+    const k=t/BUILD, a=k*TAU*2.2+2.6, r=2.5-0.4*k;
+    const intro=1-smooth(0,0.18,k);
+    return [Math.sin(a)*r - intro*3, -2.8+5.4*k, Math.cos(a)*r*0.8];
+  }
+  const a=(t-BUILD)*0.55+2.6+TAU*2.2;
+  return [Math.sin(a)*2.1, 2.6+Math.sin(t*1.3)*0.25, Math.cos(a)*1.6];
+}
+
+// ---------- Цэг үүсгэх ----------
+const data=[];   // pos, normal, color, center, axis, start, (delay, rand, type)
+const NONE=[0,0,0];
+function point(p,n,c,type,center,axis){
+  let delay=0, start=p;
+  if(type<2.5){
+    delay=clamp((p[1]+2.9)/5.4,0,1)*(BUILD-2)+rnd()*0.7;
+    const b=path(delay);
+    start=[b[0]+(rnd()-.5)*.7, b[1]+(rnd()-.5)*.7, b[2]+(rnd()-.5)*.7];
+  }
+  data.push(...p,...n,...c,...(center||NONE),...(axis||NONE),...start,delay,rnd(),type);
+}
+const SP=0.021;
+function surface(fn,color,type,center,axis,sp=SP){
+  let lu=0, lv=0;
+  for(let i=0;i<8;i++){
+    lu+=Math.hypot(...sub(fn((i+1)/8,0),fn(i/8,0)));
+    lv+=Math.hypot(...sub(fn(0.5,(i+1)/4-1),fn(0.5,i/4-1)));
+  }
+  const nu=Math.max(3,Math.ceil(lu/sp)), nv=Math.max(2,Math.ceil(lv/sp));
+  for(let i=0;i<nu;i++) for(let j=0;j<=nv;j++){
+    const u=(i+rnd())/nu, v=clamp((j+rnd()-.5)/nv*2-1,-1,1);
+    const p=fn(u,v);
+    const n=norm(cross(sub(fn(Math.min(u+.01,1),v),fn(Math.max(u-.01,0),v)),
+                       sub(fn(u,Math.min(v+.02,1)),fn(u,Math.max(v-.02,-1)))));
+    point(p,n,color(u,v),type,center,axis);
+  }
+}
+function frameOf(axis){
+  const a=norm(cross(Math.abs(axis[1])<0.95?[0,1,0]:[1,0,0],axis));
+  return [a, cross(axis,a)];
+}
+// локал (x, өндөр, z) → дэлхий
+const place=(c,A,a,b,x,h,z)=>[c[0]+a[0]*x+A[0]*h+b[0]*z, c[1]+a[1]*x+A[1]*h+b[1]*z, c[2]+a[2]*x+A[2]*h+b[2]*z];
+
+function tube(fn,rad,col,type,center,axis,sp=SP){
+  surface((u,v)=>{
+    const p=fn(u), d=norm(sub(fn(Math.min(u+.02,1)),fn(Math.max(u-.02,0))));
+    const [a,b]=frameOf(d), t=v*Math.PI, r=rad(u);
+    return add(p, add(mul(a,Math.cos(t)*r), mul(b,Math.sin(t)*r)));
+  },col,type,center,axis,sp);
+}
+
+// ---------- Сараана ----------
+function lily(C,A,spin,size){
+  const [a,b]=frameOf(A);
+  for(let k=0;k<6;k++){
+    const ang=spin+k*TAU/6, outer=k%2, L=size*(0.95+rnd()*.12), W=L*(outer?0.19:0.26);
+    const spine=(u)=>[L*(0.06+0.92*u-0.10*u*u*u), L*(0.95*u-0.95*u*u*u+0.04*(1-outer))];
+    surface((u,v)=>{
+      const [r,h]=spine(u);
+      const w=W*Math.pow(Math.sin(Math.PI*(0.07+0.93*u)),0.8);
+      const lift=v*v*w*0.45 - (1-Math.abs(v))*0.012 + Math.sin(u*22+k)*Math.abs(v)**3*0.022;
+      const s=v*w, ca=Math.cos(ang), sa=Math.sin(ang);
+      return place(C,A,a,b, ca*r-sa*s, h+lift+outer*0.015, sa*r+ca*s);
+    },(u,v)=>{
+      let c=mixc([0.80,0.08,0.36],[0.93,0.36,0.60],smooth(0.1,0.9,Math.abs(v)+u*0.25));
+      c=mixc(c,[1.0,0.92,0.93],smooth(0.62,0.95,Math.abs(v)+u*0.08));
+      c=mixc(c,[0.72,0.80,0.36],1-smooth(0.04,0.30,u));
+      c=mixc(c,[0.98,0.80,0.50],(1-smooth(0.02,0.14,Math.abs(v)))*(1-smooth(0.25,0.55,u)));
+      const sx=Math.floor(u*34), sy=Math.floor((v+1)*12);
+      const h=Math.abs(Math.sin(sx*12.9+sy*78.2+k*5.1)*43758.5)%1;
+      if(h>0.86 && u>0.14 && u<0.62 && Math.abs(v)<0.6) c=[0.40,0.0,0.13];
+      return c;
+    },1,C,A);
+  }
+  for(let k=0;k<7;k++){
+    const ang=spin+k*TAU/6+0.4, pistil=k===6;
+    const R=size*(pistil?0.12:0.26+rnd()*.12), H=size*(pistil?0.82:0.58+rnd()*.14);
+    const f=u=>place(C,A,a,b, Math.cos(ang)*R*u*u, H*(1.25*u-0.25*u*u), Math.sin(ang)*R*u*u);
+    tube(f,()=>0.011,()=>[0.82,0.86,0.55],1,C,A,0.014);
+    const e=f(1), [t1]=frameOf(A);
+    const q=add(mul(a,-Math.sin(ang)),mul(b,Math.cos(ang)));
+    tube(u=>add(e,mul(pistil?t1:q,(u-.5)*(pistil?0.05:0.13))),u=>0.026*Math.sin(Math.PI*(u*.9+.05))+0.004,
+      ()=>pistil?[0.55,0.62,0.2]:[0.80,0.30,0.04],1,C,A,0.012);
+  }
+}
+
+// ---------- Сарнай ----------
+function rose(C,A,spin,size,dark,light){
+  const [a,b]=frameOf(A), N=19;
+  for(let k=0;k<N;k++){
+    const q=k/(N-1), reach=size*(0.62+0.4*q), lean=(4+68*Math.pow(q,1.2))*Math.PI/180;
+    const span=1.5-0.45*q, ang=k*2.39996+spin, curl=0.5*smooth(0.55,1,q);
+    surface((u,v)=>{
+      const s=0.1+0.9*u, edge=1-0.22*Math.pow(Math.abs(v),2.4);
+      const r=size*(0.02+0.12*q)+reach*s*edge*Math.sin(lean*(0.75+curl*s*s));
+      const h=reach*s*edge*Math.cos(lean*(0.9+curl*s))*(1-0.1*q)+size*0.08*(1-q);
+      const t=ang+v*span*(0.35+0.65*Math.sin(Math.PI*s*0.6));
+      return place(C,A,a,b, Math.cos(t)*r, h, Math.sin(t)*r);
+    },(u,v)=>{
+      const tone=smooth(0.3,1,u)*(0.55+0.45*q)+Math.sin(k*3.1)*0.07;
+      const c=mixc(dark,light,clamp(tone,0,1));
+      return mul(c,0.7+0.3*smooth(0,0.7,u));
+    },1,C,A);
+  }
+}
+
+// ---------- Навч ----------
+function leaf(C,dir,L,W){
+  const [a]=frameOf(dir), up=cross(dir,a);
+  surface((u,v)=>{
+    const w=W*Math.pow(Math.sin(Math.PI*u*0.96+0.02),0.8);
+    return add(C, add(mul(dir,u*L), add(mul(a,v*w), mul(up,v*v*w*0.4-u*u*L*0.2))));
+  },(u,v)=>{
+    const c=mixc([0.04,0.18,0.08],[0.24,0.44,0.17],u*0.8+rnd()*0.2);
+    return Math.abs(v)<0.07||Math.abs(Math.sin((u*8-Math.abs(v)*3)*Math.PI))<0.12 ? add(c,[0.08,0.13,0.05]) : c;
+  },1,null,null,SP*1.15);
+}
+
+// ---------- Баглаа угсрах ----------
+const DOME=[0,0.25,0];
+const dirOf=(polar,az)=>[Math.sin(polar)*Math.sin(az), Math.cos(polar), Math.sin(polar)*Math.cos(az)];
+const at=(d,r)=>add(DOME,mul(d,r));
+
+// сараана: [туйлын өнцөг, азимут, хэмжээ]
+[[0.90,0.05,0.92],[0.70,1.60,0.82],[0.75,-1.55,0.85],[0.15,0.8,0.80],[0.80,3.15,0.78],
+ [1.25,0.95,0.70],[1.25,-0.85,0.72],[1.20,2.35,0.66],[1.20,-2.35,0.66]].forEach(([p,z,s],i)=>{
+  const d=dirOf(p,z); lily(at(d,1.38),d,i*1.7,s);
+});
+const roses=[[[0.62,0.10,0.34],[0.93,0.48,0.64]],[[0.66,0.50,0.32],[0.98,0.91,0.74]],[[0.48,0.14,0.24],[0.84,0.56,0.60]]];
+[[0.45,-0.55],[0.55,2.40],[0.55,-2.45],[1.20,0.05],[1.30,-0.35],[0.95,0.80],[1.00,-0.75],
+ [1.30,1.65],[1.30,-1.65],[1.10,3.00],[1.30,0.45],[0.30,-2.0],[1.25,-2.9]].forEach(([p,z],i)=>{
+  const d=dirOf(p,z), c=roses[i%3]; rose(at(d,1.36),d,i*2.1,0.43+rnd()*.07,c[0],c[1]);
+});
+for(let i=0;i<110;i++){
+  const d=dirOf(Math.acos(1-0.95*(i+.5)/110), i*2.39996);
+  leaf(at(d,0.65+rnd()*.3), norm(add(d,[rnd()-.5,rnd()-.5,rnd()-.5])), 0.7+rnd()*.35, 0.16+rnd()*.06);
+}
+// жижиг цагаан цэцэгс
+for(let i=0;i<90;i++){
+  const d=dirOf(Math.acos(1-0.98*rnd()), rnd()*TAU), c=at(d,1.55+rnd()*.4);
+  for(let j=0;j<45;j++){
+    const o=norm([rnd()-.5,rnd()-.5,rnd()-.5]);
+    point(add(c,mul(o,0.033)),o,[0.98,0.93,0.90],1,c,d);
+  }
+}
+
+// боодлын цаас
+function wrap(u,a){
+  const fold=Math.sin(a*9)*0.055+Math.sin(a*5+2)*0.035;
+  const r=mix(0.27,1.72,Math.pow(u,0.85))*(1+fold*u*2);
+  const top=0.42+0.38*Math.pow(Math.abs(Math.sin(a*3.5+0.6)),1.6)-0.32*Math.cos(a);
+  return [Math.sin(a)*r, mix(-2.05,top,u), Math.cos(a)*r*0.95];
+}
+surface((u,v)=>wrap(u,v*Math.PI),(u,v)=>{
+  let c=mixc([0.50,0.22,0.32],[0.90,0.62,0.69],clamp(u*0.7+0.3+Math.sin(v*Math.PI*9)*0.22,0,1));
+  return mixc(c,[1.0,0.88,0.91],smooth(0.965,0.995,u));
+},0,null,null,0.024);
+// доод хормой
+surface((u,v)=>{
+  const a=v*Math.PI, r=0.27+0.48*u*(1+0.18*Math.sin(a*8));
+  return [Math.sin(a)*r, -2.12-0.72*u-0.07*u*Math.sin(a*5), Math.cos(a)*r];
+},(u,v)=>mixc([0.52,0.23,0.33],[0.88,0.58,0.66],clamp(u+Math.sin(v*25)*0.25,0,1)),0);
+// тууз
+const silk=(u,v)=>mixc([0.76,0.68,0.66],[1,0.96,0.93],0.5+0.5*Math.sin(u*14+v*3));
+surface((u,v)=>[Math.sin(u*TAU)*0.315, -2.08+v*0.11, Math.cos(u*TAU)*0.315],silk,0);
+[-1,1].forEach(s=>{
+  surface((u,v)=>{ const t=u*TAU, k=Math.sin(u*Math.PI);
+    return [s*k*0.62, -2.08+Math.sin(t)*0.2+v*0.1*(0.3+k), 0.34+Math.sin(t*0.5)*0.12];
+  },silk,0);
+  surface((u,v)=>[s*(0.06+0.45*u)+v*0.09, -2.12-0.85*u+Math.abs(v)*0.05*u, 0.36+Math.sin(u*5)*0.07],silk,0);
+});
+// эрвээхэй
+[-1,1].forEach(s=>{
+  [[0.46,0.30,0.10,0.30],[0.30,0.22,-0.16,-0.55]].forEach(([len,wid,z0,sweep])=>{
+    surface((u,v)=>{
+      const w=wid*Math.pow(Math.sin(Math.PI*u*0.93+0.02),0.6);
+      return [s*(0.02+u*len), 0, z0+u*len*sweep+v*w*0.75];
+    },(u,v)=>{
+      if(Math.abs(v)>0.78||u>0.9) return rnd()>0.9?[0.9,0.95,1]:[0.03,0.04,0.16];
+      return mixc([0.04,0.22,0.75],[0.35,0.82,1.0],smooth(0,0.85,u));
+    },3,null,null,0.014);
+  });
+});
+
+const STRIDE=21, COUNT=data.length/STRIDE, vertices=new Float32Array(data);
+
+// ---------- Шэйдерүүд ----------
+function program(vs,fs){
+  const p=gl.createProgram();
+  [[gl.VERTEX_SHADER,vs],[gl.FRAGMENT_SHADER,fs]].forEach(([type,src])=>{
+    const s=gl.createShader(type); gl.shaderSource(s,src); gl.compileShader(s);
+    if(!gl.getShaderParameter(s,gl.COMPILE_STATUS)) console.error(gl.getShaderInfoLog(s));
+    gl.attachShader(p,s);
+  });
+  gl.linkProgram(p); return p;
+}
+const scene=program(`
+attribute vec3 aPos,aNor,aCol,aCen,aAxis,aStart,aInfo;
+uniform float time,alive,scale,yaw,pitch,dist,f,aspect;
+uniform vec3 bpos; uniform vec2 bdir;
+varying vec3 vCol;
+vec3 turn(vec3 p){
+  float c=cos(yaw), s=sin(yaw); p=vec3(c*p.x+s*p.z, p.y, -s*p.x+c*p.z);
+  c=cos(pitch); s=sin(pitch); return vec3(p.x, c*p.y-s*p.z, s*p.y+c*p.z);
+}
+void main(){
+  float type=aInfo.z, rnd=aInfo.y, t=1.0;
+  vec3 p=aPos, n=aNor;
+  if(type>2.5){
+    float a=sin(time*13.0)*0.85+0.2;
+    vec3 q=vec3(p.x*cos(a), abs(p.x)*sin(a), p.z);
+    vec3 fw=vec3(bdir.x,0.0,bdir.y), sd=vec3(bdir.y,0.0,-bdir.x);
+    p=bpos + sd*q.x + vec3(0.0,q.y+q.z*0.7,0.0) + fw*q.z*0.7;
+    n=vec3(0.0,1.0,0.3);
+  } else {
+    if(type>0.5 && dot(aAxis,aAxis)>0.1){
+      float breathe=sin(time*1.1+aCen.x*3.0+aCen.y*2.0);
+      float open=mix(0.55, 1.0+0.045*breathe, alive);
+      vec3 rel=p-aCen; float h=dot(rel,aAxis); vec3 rad=rel-h*aAxis;
+      p=aCen + rad*mix(0.45,1.0,open) + aAxis*(h+length(rad)*(1.0-open)*0.8);
+    }
+    float high=clamp((p.y+2.1)/4.5,0.0,1.0);
+    p.x+=sin(time*0.9+p.y*0.8)*0.055*high*alive;
+    p.z+=sin(time*0.7+p.x*1.3)*0.035*high*alive;
+    t=clamp((time-aInfo.x)/1.5,0.0,1.0);
+    float e=1.0-pow(1.0-t,3.0), sw=sin(t*3.14159)*0.45;
+    p=mix(aStart,p,e)+vec3(sin(rnd*40.0+time*3.0), cos(rnd*55.0+time*2.0), sin(rnd*70.0))*sw;
+  }
+  vec3 w=turn(p); w.y+=0.1*cos(pitch);
+  vec3 N=normalize(turn(n)); if(N.z<0.0) N=-N;
+  vec3 L=normalize(vec3(-0.45,0.6,0.65));
+  float d=clamp((dot(N,L)+0.4)/1.4,0.0,1.0);
+  float depth=clamp(0.82+w.z*0.14,0.55,1.1);
+  vCol=aCol*(0.40+0.66*d)*depth + pow(max(dot(N,normalize(L+vec3(0,0,1))),0.0),24.0)*0.12;
+  float dew=step(0.996,rnd)*pow(0.5+0.5*sin(time*3.0+rnd*900.0),8.0);
+  vCol+=dew*alive*0.8;
+  if(t<1.0) vCol=mix(vec3(0.8,0.85,1.0), vCol, t);
+  float z=dist-w.z;
+  gl_Position=vec4(w.x*f/aspect, w.y*f, (z-dist)*0.15*z, z);
+  if(type<2.5 && time<aInfo.x) gl_Position=vec4(2.0,2.0,2.0,1.0);
+  float size=(type>2.5?0.028:0.043)*f*scale/z;
+  gl_PointSize=max(1.0, size*(t<1.0?mix(0.45,1.0,t):1.0));
+}`,`
+precision mediump float;
+varying vec3 vCol;
+void main(){
+  if(length(gl_PointCoord-0.5)>0.53) discard;
+  gl_FragColor=vec4(vCol,1.0);
+}`);
+
+// үсгэн мозайк → амьд дүрс
+const post=program(`
+attribute vec2 q; varying vec2 uv;
+void main(){ uv=q*0.5+0.5; gl_Position=vec4(q,0.0,1.0); }`,`
+precision mediump float;
+uniform sampler2D img, font; uniform vec2 res, cell; uniform float alive;
+varying vec2 uv;
+void main(){
+  vec2 px=uv*res, id=floor(px/cell), f=fract(px/cell);
+  vec3 c=texture2D(img,(id+0.5)*cell/res).rgb;
+  float ch=floor(fract(sin(dot(id,vec2(12.9898,78.233)))*43758.5453)*16.0);
+  float g=texture2D(font, vec2((ch+f.x)/16.0, f.y)).r;
+  vec3 mosaic=c*(0.72+0.85*g);
+  vec3 real=texture2D(img,uv).rgb;
+  vec2 o=3.0/res;
+  vec3 glow=(texture2D(img,uv+o).rgb+texture2D(img,uv-o).rgb
+    +texture2D(img,uv+vec2(o.x,-o.y)).rgb+texture2D(img,uv+vec2(-o.x,o.y)).rgb)*0.25;
+  real+=glow*glow*0.16;
+  // доороос дээш амилна
+  float k=smoothstep(0.0,0.18, alive*1.2-uv.y);
+  vec3 col=mix(mosaic,real,k)+vec3(1.0,0.7,0.8)*k*(1.0-k)*length(c)*0.35;
+  gl_FragColor=vec4(col,1.0);
+}`);
+
+const vbo=gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER,vbo);
+gl.bufferData(gl.ARRAY_BUFFER,vertices,gl.STATIC_DRAW);
+const quad=gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER,quad);
+gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),gl.STATIC_DRAW);
+
+function texture(filter){
+  const t=gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D,t);
+  [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER].forEach(k=>gl.texParameteri(gl.TEXTURE_2D,k,filter));
+  [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T].forEach(k=>gl.texParameteri(gl.TEXTURE_2D,k,gl.CLAMP_TO_EDGE));
+  return t;
+}
+const atlas=document.createElement('canvas'); atlas.width=256; atlas.height=24;
+const g2=atlas.getContext('2d'); g2.fillStyle='#000'; g2.fillRect(0,0,256,24);
+g2.fillStyle='#fff'; g2.font='bold 19px monospace'; g2.textAlign='center'; g2.textBaseline='middle';
+[...'01{}[]<>=+*#%&$@'].forEach((c,i)=>g2.fillText(c,i*16+8,12));
+gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,true);
+const fontTex=texture(gl.LINEAR);
+gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,atlas);
+
+const sceneTex=texture(gl.LINEAR), fbo=gl.createFramebuffer(), depthBuf=gl.createRenderbuffer();
+let W=0,H=0,dpr=1;
+function resize(){
+  dpr=Math.min(devicePixelRatio||1,2);
+  const w=canvas.clientWidth*dpr|0, h=canvas.clientHeight*dpr|0;
+  if(w===W&&h===H) return;
+  W=canvas.width=w; H=canvas.height=h;
+  gl.bindTexture(gl.TEXTURE_2D,sceneTex);
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,W,H,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+  gl.bindRenderbuffer(gl.RENDERBUFFER,depthBuf);
+  gl.renderbufferStorage(gl.RENDERBUFFER,gl.DEPTH_COMPONENT16,W,H);
+  gl.bindFramebuffer(gl.FRAMEBUFFER,fbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,sceneTex,0);
+  gl.framebufferRenderbuffer(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.RENDERBUFFER,depthBuf);
+}
+
+// ---------- Удирдлага ----------
+let turnY=0, tilt=0.30, zoom=1, start=null, pinch=0;
+const touches=new Map();
+canvas.onpointerdown=e=>{touches.set(e.pointerId,[e.clientX,e.clientY]); canvas.setPointerCapture(e.pointerId); pinch=0;};
+canvas.onpointerup=canvas.onpointercancel=e=>{touches.delete(e.pointerId); pinch=0;};
+canvas.onpointermove=e=>{
+  const old=touches.get(e.pointerId); if(!old) return;
+  touches.set(e.pointerId,[e.clientX,e.clientY]);
+  if(touches.size===1){ turnY+=(e.clientX-old[0])*0.008; tilt=clamp(tilt+(e.clientY-old[1])*0.006,-0.2,1.3); }
+  else { const [a,b]=[...touches.values()], d=Math.hypot(a[0]-b[0],a[1]-b[1]);
+    if(pinch) zoom=clamp(zoom*d/pinch,0.7,2.5); pinch=d; }
+};
+canvas.onwheel=e=>{zoom=clamp(zoom*(e.deltaY>0?0.93:1.07),0.7,2.5);};
+document.getElementById('again').onclick=()=>{start=null; turnY=0; tilt=0.30; zoom=1;};
+
+const loc=n=>gl.getUniformLocation(scene,n);
+const attrs=['aPos','aNor','aCol','aCen','aAxis','aStart','aInfo'].map(n=>gl.getAttribLocation(scene,n));
+const qLoc=gl.getAttribLocation(post,'q');
+
+function frame(ms){
+  if(start===null) start=ms;
+  const time=(ms-start)/1000;
+  resize();
+  const alive=smooth(BUILD+0.8, BUILD+4.2, time);
+  const aspect=W/H, f=3.2, dist=Math.max(f*2.95, f*2.3/aspect)/zoom;
+  const b=path(time), b2=path(time+0.05);
+  const dx=b2[0]-b[0], dz=b2[2]-b[2], dl=Math.hypot(dx,dz)||1;
+
+  gl.bindFramebuffer(gl.FRAMEBUFFER,fbo); gl.viewport(0,0,W,H);
+  gl.enable(gl.DEPTH_TEST); gl.clearColor(0,0,0,1); gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+  gl.useProgram(scene);
+  gl.bindBuffer(gl.ARRAY_BUFFER,vbo);
+  attrs.forEach((a,i)=>{gl.enableVertexAttribArray(a); gl.vertexAttribPointer(a,3,gl.FLOAT,false,STRIDE*4,i*12);});
+  const u={time, alive, f, aspect, dist, scale:H/2, pitch:tilt,
+    yaw:turnY+Math.sin(time*0.28)*0.38};
+  for(const k in u) gl.uniform1f(loc(k),u[k]);
+  gl.uniform3fv(loc('bpos'),b); gl.uniform2f(loc('bdir'),dx/dl,dz/dl);
+  gl.drawArrays(gl.POINTS,0,COUNT);
+
+  attrs.forEach(a=>gl.disableVertexAttribArray(a));
+  gl.bindFramebuffer(gl.FRAMEBUFFER,null); gl.disable(gl.DEPTH_TEST);
+  gl.useProgram(post);
+  gl.bindBuffer(gl.ARRAY_BUFFER,quad);
+  gl.enableVertexAttribArray(qLoc); gl.vertexAttribPointer(qLoc,2,gl.FLOAT,false,0,0);
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D,fontTex);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D,sceneTex);
+  const pl=n=>gl.getUniformLocation(post,n);
+  gl.uniform1i(pl('img'),0); gl.uniform1i(pl('font'),1);
+  gl.uniform2f(pl('res'),W,H); gl.uniform2f(pl('cell'),3.5*dpr,5*dpr);
+  gl.uniform1f(pl('alive'),alive);
+  gl.drawArrays(gl.TRIANGLES,0,3);
+  gl.disableVertexAttribArray(qLoc);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
